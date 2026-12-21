@@ -11,6 +11,7 @@
 </head>
 <body>
 <div id="p"></div>
+<div id="dbg" style="display:none;position:fixed;left:1vh;top:1vh;z-index:9;background:#000c;color:#0f0;font:bold 4vh monospace;padding:0.5vh 1vh;white-space:pre"></div>
 <div id="card" style="display:none;position:fixed;inset:0;background:#111;font-family:sans-serif;font-weight:bold;color:#000"></div>
 <script>
   // Calibration card: player.html?test=1 draws the square multiscreen template.
@@ -74,6 +75,18 @@
   var lag = 0.3;            // learned seek delay (seconds)
   var TOL = 0.2;            // allowed difference before correcting
   var justSeeked = false;
+  var DEBUG = q.get('debug') === '1';
+  if (DEBUG) document.getElementById('dbg').style.display = 'block';
+  var seeks = 0;
+
+  function showDebug(e, d, st) {
+    if (!DEBUG) return;
+    document.getElementById('dbg').textContent =
+      'target ' + e.toFixed(2) + 's\n' +
+      'drift  ' + (d >= 0 ? '+' : '') + d.toFixed(2) + 's\n' +
+      'lag    ' + lag.toFixed(2) + 's  seeks ' + seeks + '\n' +
+      'state  ' + st + '  skew ' + skew.toFixed(1);
+  }
 
   function sync(first) {
     if (!player || !player.getPlayerState || ended) return;
@@ -97,6 +110,7 @@
     if (st === 3 && !first) return;      // still buffering: check again next time
 
     var d = player.getCurrentTime() - e; // + ahead, - behind
+    showDebug(e, d, st);
     if (justSeeked && st === 1) {        // learn how late our last seek landed
       lag = Math.min(3, Math.max(0, lag - d * 0.8));
       justSeeked = false;
@@ -104,6 +118,7 @@
     if (first || Math.abs(d) > TOL) {
       player.seekTo(e + lag, true);
       justSeeked = true;
+      seeks++;
     }
     if (st !== 1) player.playVideo();
   }
