@@ -18,6 +18,7 @@
   // Usage:
   //   player.html?v=YOUTUBE_ID&t0=START_TIME[&mute=1][&debug=1][#stop=STOP_TIME]
   //   player.html?d=GOOGLE_DRIVE_FILE_ID&t0=START_TIME[...]      (Drive video file)
+  //   player.html?u=https://.../video.webm&t0=START_TIME[...]     (direct video file)
   //  t0    shared start time (Unix seconds, may have decimals). Every screen
   //        starts at this moment and keeps itself at (now - t0).
   //  #stop shared stop time. Changing only the #part doesn't reload the page,
@@ -27,6 +28,8 @@
   var clean = function (s) { return (s || '').replace(/[^A-Za-z0-9_-]/g, ''); };
   var vid   = clean(q.get('v'));             // YouTube video
   var did   = clean(q.get('d'));             // Google Drive file
+  var url   = q.get('u') || '';              // direct video file address (.webm / .mp4)
+  if (!/^https:\/\//.test(url)) url = '';
   var t0    = parseFloat(q.get('t0') || '0') || 0;
   var MUTE  = q.get('mute') === '1';
   var DEBUG = q.get('debug') === '1';
@@ -76,7 +79,7 @@
   function showDebug(e, d, note) {
     if (!DEBUG) return;
     document.getElementById('dbg').textContent =
-      (did ? 'drive  ' : 'youtube ') + '\n' +
+      (url ? 'file' : did ? 'drive' : 'youtube') + '\n' +
       'target ' + e.toFixed(2) + 's\n' +
       'drift  ' + (d >= 0 ? '+' : '') + d.toFixed(2) + 's  ' + note + '\n' +
       'lag    ' + lag.toFixed(2) + 's  seeks ' + seeks + '\n' +
@@ -223,11 +226,7 @@
   // ---------- Google Drive ----------
   // The file must be shared "Anyone with the link". It is played directly
   // from Drive in a plain video player (WebM files work best in Second Life).
-  function startDrive() {
-    var sources = [
-      'https://drive.usercontent.google.com/download?id=' + did + '&export=download&confirm=t',
-      'https://drive.google.com/uc?export=download&id=' + did
-    ];
+  function startFile(sources) {
     var tried = 0;
     var v = document.createElement('video');
     v.preload = 'auto';
@@ -236,7 +235,7 @@
     v.addEventListener('error', function () {         // first address refused: try the other
       tried++;
       if (tried < sources.length) { v.src = sources[tried]; v.load(); }
-      else if (DEBUG) document.getElementById('dbg').textContent = 'drive: file could not be played\n(check sharing and format)';
+      else if (DEBUG) document.getElementById('dbg').textContent = 'video file could not be played\n(check the address, sharing and format)';
     });
     v.addEventListener('ended', function () { ended = true; });
     v.addEventListener('loadedmetadata', function () {
@@ -285,8 +284,13 @@
   // ---------- start ----------
   checkClock().then(function () {
     readStop();
-    if (did) {
-      startDrive();
+    if (url) {
+      startFile([url]);
+    } else if (did) {
+      startFile([
+        'https://drive.usercontent.google.com/download?id=' + did + '&export=download&confirm=t',
+        'https://drive.google.com/uc?export=download&id=' + did
+      ]);
     } else if (vid) {
       var s = document.createElement('script');
       s.src = 'https://www.youtube.com/iframe_api';
