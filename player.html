@@ -6,22 +6,88 @@
 <title>Player</title>
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-  iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
+  #p, iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
 </style>
 </head>
 <body>
+<div id="p"></div>
 <script>
-  // Usage: player.html?v=VIDEO_ID  (any other YouTube player options are passed through)
-  var q = new URLSearchParams(location.search);
-  var v = (q.get('v') || '').replace(/[^A-Za-z0-9_-]/g, '');
-  q.delete('v');
-  if (!q.has('autoplay')) q.set('autoplay', '1');
-  if (v) {
-    var f = document.createElement('iframe');
-    f.src = 'https://www.youtube.com/embed/' + v + '?' + q.toString();
-    f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
-    f.referrerPolicy = 'strict-origin-when-cross-origin';
-    document.body.appendChild(f);
+  // Usage: player.html?v=VIDEO_ID&t0=UNIX_START_TIME
+  //  v  = YouTube video ID
+  //  t0 = shared start time (seconds). Every screen seeks to (now - t0), so all
+  //       screens, and anyone who arrives late, show the same moment. Optional.
+  var q   = new URLSearchParams(location.search);
+  var vid = (q.get('v') || '').replace(/[^A-Za-z0-9_-]/g, '');
+  var t0  = parseFloat(q.get('t0') || '0') || 0;
+  var skew = 0;          // seconds to add to this PC's clock to match real time
+  var player = null;
+  var ended = false;
+
+  // If this computer's clock is badly off, correct it using the web server's clock.
+  // Small differences are ignored so screens on the same PC share the exact same clock.
+  function checkClock() {
+    return fetch(location.pathname + '?clock=' + Date.now(), { method: 'HEAD', cache: 'no-store' })
+      .then(function (r) {
+        var d = Date.parse(r.headers.get('Date'));
+        if (!isNaN(d)) {
+          var s = (d - Date.now()) / 1000;
+          if (Math.abs(s) > 3) skew = s;
+        }
+      })
+      .catch(function () {});
+  }
+
+  function elapsed() { return (Date.now() / 1000 + skew) - t0; }
+
+  function sync(first) {
+    if (!player || !player.getPlayerState || ended) return;
+    if (!t0) { if (first) player.playVideo(); return; }
+
+    var e = elapsed();
+    if (e < 0) {                         // start time not reached yet: wait at the start
+      player.seekTo(0, true);
+      player.pauseVideo();
+      setTimeout(function () { sync(true); }, -e * 1000);
+      return;
+    }
+    var dur = player.getDuration();
+    if (dur && e >= dur) {               // video already finished
+      ended = true;
+      player.seekTo(dur, true);
+      player.pauseVideo();
+      return;
+    }
+    var cur = player.getCurrentTime();
+    if (first || Math.abs(cur - e) > 0.6) player.seekTo(e, true);
+    if (player.getPlayerState() !== 1) player.playVideo();
+  }
+
+  window.onYouTubeIframeAPIReady = function () {
+    player = new YT.Player('p', {
+      width: '100%', height: '100%', videoId: vid,
+      playerVars: {
+        autoplay: 1, controls: 0, rel: 0, playsinline: 1, iv_load_policy: 3,
+        disablekb: 1, fs: 0, cc_load_policy: 0, origin: location.origin
+      },
+      events: {
+        onReady: function () {
+          try { player.unloadModule('captions'); } catch (err) {}
+          sync(true);
+          setInterval(sync, 3000);       // keep correcting drift
+        },
+        onStateChange: function (ev) {
+          if (ev.data === YT.PlayerState.ENDED) ended = true;
+        }
+      }
+    });
+  };
+
+  if (vid) {
+    checkClock().then(function () {
+      var s = document.createElement('script');
+      s.src = 'https://www.youtube.com/iframe_api';
+      document.head.appendChild(s);
+    });
   }
 </script>
 </body>
