@@ -6,7 +6,8 @@
 <title>Player</title>
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-  #p, iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
+  #p, iframe, video { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
+  video { object-fit: contain; background: #000; }
 </style>
 </head>
 <body>
@@ -14,10 +15,246 @@
 <div id="dbg" style="display:none;position:fixed;left:1vh;top:1vh;z-index:9;background:#000c;color:#0f0;font:bold 4vh monospace;padding:0.5vh 1vh;white-space:pre"></div>
 <div id="card" style="display:none;position:fixed;inset:0;background:#111;font-family:sans-serif;font-weight:bold;color:#000"></div>
 <script>
-  // Calibration card: player.html?test=1 draws the square multiscreen template.
-  // Each region shows its name and a circle: on a correctly set-up face the
-  // name is upright and the circle is round and centred.
-  if (new URLSearchParams(location.search).get('test')) {
+  // Usage:
+  //   player.html?v=YOUTUBE_ID&t0=START_TIME[&mute=1][&debug=1][#stop=STOP_TIME]
+  //   player.html?d=GOOGLE_DRIVE_FILE_ID&t0=START_TIME[...]      (Drive video file)
+  //  t0    shared start time (Unix seconds, may have decimals). Every screen
+  //        starts at this moment and keeps itself at (now - t0).
+  //  #stop shared stop time. Changing only the #part doesn't reload the page,
+  //        so every screen goes black at exactly this moment.
+  //  test=1 shows the multiscreen template test card instead of a video.
+  var q     = new URLSearchParams(location.search);
+  var clean = function (s) { return (s || '').replace(/[^A-Za-z0-9_-]/g, ''); };
+  var vid   = clean(q.get('v'));             // YouTube video
+  var did   = clean(q.get('d'));             // Google Drive file
+  var t0    = parseFloat(q.get('t0') || '0') || 0;
+  var MUTE  = q.get('mute') === '1';
+  var DEBUG = q.get('debug') === '1';
+  var skew = 0;            // seconds to add to this PC's clock to match real time
+  var P = null;            // the active player (YouTube or Drive), same controls for both
+  var ended = false;
+
+  function now() { return Date.now() / 1000 + skew; }
+  function elapsed() { return now() - t0; }
+
+  // ---------- clock check ----------
+  // If this computer's clock is badly off, correct it using the web server's clock.
+  // Small differences are ignored so screens on the same PC share the same clock.
+  function checkClock() {
+    return fetch(location.pathname + '?clock=' + Date.now(), { method: 'HEAD', cache: 'no-store' })
+      .then(function (r) {
+        var d = Date.parse(r.headers.get('Date'));
+        if (!isNaN(d)) {
+          var s = (d - Date.now()) / 1000;
+          if (Math.abs(s) > 3) skew = s;
+        }
+      })
+      .catch(function () {});
+  }
+
+  // ---------- shared stop ----------
+  var stopTimer = null;
+  function readStop() {
+    var m = /stop=([\d.]+)/.exec(location.hash);
+    if (!m) return;
+    var wait = parseFloat(m[1]) - now();
+    clearTimeout(stopTimer);
+    stopTimer = setTimeout(doStop, Math.max(0, wait * 1000));
+  }
+  function doStop() {
+    ended = true;
+    try { P.stop(); } catch (e) {}
+    document.getElementById('p').style.visibility = 'hidden';
+    var v = document.querySelector('video'); if (v) v.style.visibility = 'hidden';
+    document.getElementById('card').style.display = 'none';
+    document.getElementById('dbg').style.display = 'none';
+  }
+  window.addEventListener('hashchange', readStop);
+
+  // ---------- debug readout ----------
+  if (DEBUG) document.getElementById('dbg').style.display = 'block';
+  function showDebug(e, d, note) {
+    if (!DEBUG) return;
+    document.getElementById('dbg').textContent =
+      (did ? 'drive  ' : 'youtube ') + '\n' +
+      'target ' + e.toFixed(2) + 's\n' +
+      'drift  ' + (d >= 0 ? '+' : '') + d.toFixed(2) + 's  ' + note + '\n' +
+      'lag    ' + lag.toFixed(2) + 's  seeks ' + seeks + '\n' +
+      'state  ' + P.state() + '  skew ' + skew.toFixed(1);
+  }
+
+  // ---------- player adapters (same controls for YouTube and Drive) ----------
+  function youtubeAdapter(p) {
+    return {
+      time: function () { return p.getCurrentTime(); },
+      dur: function () { return p.getDuration(); },
+      seek: function (t) { p.seekTo(t, true); },
+      play: function () { p.playVideo(); },
+      pause: function () { p.pauseVideo(); },
+      rate: function (r) { p.setPlaybackRate(r); },
+      rates: function () { return p.getAvailablePlaybackRates() || []; },
+      playing: function () { return p.getPlayerState() === 1; },
+      buffering: function () { return p.getPlayerState() === 3; },
+      stop: function () { p.stopVideo(); },
+      mute: function () { p.mute(); },
+      unmute: function () { p.unMute(); },
+      state: function () { return p.getPlayerState(); }
+    };
+  }
+  function videoAdapter(v) {
+    return {
+      time: function () { return v.currentTime; },
+      dur: function () { return isFinite(v.duration) ? v.duration : 0; },
+      seek: function (t) { v.currentTime = t; },
+      play: function () {
+        var pr = v.play();
+        // if the browser refuses to autoplay with sound, play silently instead
+        if (pr && pr.catch) pr.catch(function () { v.muted = true; v.play(); });
+      },
+      pause: function () { v.pause(); },
+      rate: function (r) { v.playbackRate = r; },
+      rates: function () { return [0.75, 1, 1.25]; },
+      playing: function () { return !v.paused && !v.ended && v.readyState > 2; },
+      buffering: function () { return !v.paused && v.readyState < 3; },
+      stop: function () { v.pause(); v.removeAttribute('src'); v.load(); },
+      mute: function () { v.muted = true; },
+      unmute: function () { v.muted = false; },
+      state: function () { return v.paused ? 'paused' : (v.readyState < 3 ? 'buffering' : 'playing'); }
+    };
+  }
+
+  // ---------- sync ----------
+  // Big differences: jump (aiming ahead by the learned seek delay).
+  // Small differences: briefly play a little faster/slower until caught up.
+  var lag = 0.3, seeks = 0, justSeeked = false;
+  var SEEK_OVER = 0.5;     // jump if further off than this
+  var NUDGE_OVER = 0.06;   // speed-nudge if further off than this
+  var nudging = false, rateTimer = null;
+  var priming = false, startTimer = null;
+
+  function nudge(d) {
+    var r = d < 0 ? 1.25 : 0.75;              // behind: speed up, ahead: slow down
+    if (P.rates().indexOf(r) < 0) return false;
+    P.rate(r);
+    nudging = true;
+    clearTimeout(rateTimer);
+    rateTimer = setTimeout(function () { P.rate(1); nudging = false; },
+                           Math.abs(d) / 0.25 * 1000);
+    return true;
+  }
+
+  function sync(first) {
+    if (!P || ended || priming) return;
+    if (!t0) { if (first) P.play(); return; }
+
+    var e = elapsed();
+    if (e < 0) {                              // not time yet: wait, ready at the start
+      if (!startTimer) startTimer = setTimeout(function () { sync(true); }, -e * 1000);
+      return;
+    }
+    var dur = P.dur();
+    if (dur && e >= dur) { doStop(); return; }   // video already finished
+    if (P.buffering() && !first) return;      // buffering: check again next time
+
+    var d = P.time() - e;                     // + ahead, - behind
+    var note = '';
+    if (justSeeked && P.playing()) {          // learn how late our last seek landed
+      lag = Math.min(3, Math.max(0, lag - d * 0.8));
+      justSeeked = false;
+    }
+    if (first || Math.abs(d) > SEEK_OVER) {
+      P.rate(1); nudging = false;
+      P.seek(e + lag);
+      justSeeked = true; seeks++; note = 'seek';
+    } else if (!nudging && Math.abs(d) > NUDGE_OVER) {
+      if (nudge(d)) note = d < 0 ? 'faster' : 'slower';
+    } else if (nudging) note = 'nudging';
+    if (!P.playing()) P.play();
+    showDebug(e, d, note);
+  }
+
+  // ---------- YouTube ----------
+  function captionsOff(p) {
+    try { p.unloadModule('captions'); } catch (err) {}
+    try { p.unloadModule('cc'); } catch (err) {}
+  }
+
+  window.onYouTubeIframeAPIReady = function () {
+    var early = t0 && elapsed() < -1;         // loaded before the start time
+    var yt = new YT.Player('p', {
+      width: '100%', height: '100%', videoId: vid,
+      playerVars: {
+        autoplay: early ? 0 : 1, controls: 0, rel: 0, playsinline: 1, iv_load_policy: 3,
+        disablekb: 1, fs: 0, cc_load_policy: 0, origin: location.origin
+      },
+      events: {
+        onReady: function () {
+          P = youtubeAdapter(yt);
+          captionsOff(yt);
+          if (early) {
+            // preload: play silently for a moment so the video is buffered,
+            // then wait at the start for the shared start time
+            priming = true;
+            P.mute();
+            P.play();
+          } else {
+            if (MUTE) P.mute();
+            sync(true);
+          }
+          setInterval(sync, 1000);
+        },
+        onStateChange: function (ev) {
+          if (ev.data === YT.PlayerState.PLAYING) {
+            captionsOff(yt);
+            if (priming) {
+              priming = false;
+              P.pause();
+              P.seek(0);
+              if (!MUTE) P.unmute();
+              sync(false);                    // schedules the start
+            }
+          }
+          if (ev.data === YT.PlayerState.ENDED) ended = true;
+        }
+      }
+    });
+  };
+
+  // ---------- Google Drive ----------
+  // The file must be shared "Anyone with the link". It is played directly
+  // from Drive in a plain video player (WebM files work best in Second Life).
+  function startDrive() {
+    var sources = [
+      'https://drive.usercontent.google.com/download?id=' + did + '&export=download&confirm=t',
+      'https://drive.google.com/uc?export=download&id=' + did
+    ];
+    var tried = 0;
+    var v = document.createElement('video');
+    v.preload = 'auto';
+    v.playsInline = true;
+    v.muted = MUTE;
+    v.addEventListener('error', function () {         // first address refused: try the other
+      tried++;
+      if (tried < sources.length) { v.src = sources[tried]; v.load(); }
+      else if (DEBUG) document.getElementById('dbg').textContent = 'drive: file could not be played\n(check sharing and format)';
+    });
+    v.addEventListener('ended', function () { ended = true; });
+    v.addEventListener('loadedmetadata', function () {
+      if (P) return;
+      P = videoAdapter(v);
+      sync(true);                                     // waits for t0 if it's still ahead
+      setInterval(sync, 1000);
+    });
+    v.src = sources[0];
+    document.body.insertBefore(v, document.getElementById('dbg'));
+    v.load();                                         // start buffering straight away
+  }
+
+  // ---------- test card ----------
+  // player.html?test=1 draws the square multiscreen template. Each region shows
+  // its name and a circle: on a correctly set-up face the name is upright and
+  // the circle is round and centred.
+  if (q.get('test')) {
     var regions = [
       // name, left, top, right, bottom (%), colour, text rotation
       ['sideL', 0,      0,      50,     21.795, '#ff2020', 90],
@@ -38,125 +275,24 @@
         '<div style="position:absolute;left:50%;top:50%;height:' + (r[6] ? '70%' : '55%') + ';aspect-ratio:1;' +
           'transform:translate(-50%,-50%);border:0.6vh solid #000;border-radius:50%"></div>' +
         '<div style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) rotate(' + r[6] + 'deg);' +
-          'font-size:' + (r[0] === 'wide' ? '9vh' : (r[6] ? '3.5vh' : '5vh')) + ';white-space:nowrap">' + r[0].toUpperCase() + ' &#9650;</div>';
+          'font-size:' + (r[0] === 'wide' ? '9vh' : (r[6] ? '3.5vh' : '5vh')) + ';white-space:nowrap">' +
+          r[0].toUpperCase() + ' &#9650;</div>';
       card.appendChild(d);
     });
     card.style.display = 'block';
-  }  // Usage: player.html?v=VIDEO_ID&t0=UNIX_START_TIME[&mute=1]
-  //  v  = YouTube video ID
-  //  t0 = shared start time (seconds). Every screen seeks to (now - t0), so all
-  //       screens, and anyone who arrives late, show the same moment. Optional.
-  var q   = new URLSearchParams(location.search);
-  var vid = (q.get('v') || '').replace(/[^A-Za-z0-9_-]/g, '');
-  var t0  = parseFloat(q.get('t0') || '0') || 0;   // may include fractions of a second
-  var skew = 0;          // seconds to add to this PC's clock to match real time
-  var player = null;
-  var ended = false;
-
-  // If this computer's clock is badly off, correct it using the web server's clock.
-  // Small differences are ignored so screens on the same PC share the exact same clock.
-  function checkClock() {
-    return fetch(location.pathname + '?clock=' + Date.now(), { method: 'HEAD', cache: 'no-store' })
-      .then(function (r) {
-        var d = Date.parse(r.headers.get('Date'));
-        if (!isNaN(d)) {
-          var s = (d - Date.now()) / 1000;
-          if (Math.abs(s) > 3) skew = s;
-        }
-      })
-      .catch(function () {});
   }
 
-  function elapsed() { return (Date.now() / 1000 + skew) - t0; }
-
-  // Sync: every second, compare the player's position with where it should be.
-  // Seeking takes a moment to take effect, so we learn that delay ("lag") and
-  // aim ahead by it; small leftovers are ignored to avoid constant jumps.
-  var lag = 0.3;            // learned seek delay (seconds)
-  var TOL = 0.2;            // allowed difference before correcting
-  var justSeeked = false;
-  var DEBUG = q.get('debug') === '1';
-  if (DEBUG) document.getElementById('dbg').style.display = 'block';
-  var seeks = 0;
-
-  function showDebug(e, d, st) {
-    if (!DEBUG) return;
-    document.getElementById('dbg').textContent =
-      'target ' + e.toFixed(2) + 's\n' +
-      'drift  ' + (d >= 0 ? '+' : '') + d.toFixed(2) + 's\n' +
-      'lag    ' + lag.toFixed(2) + 's  seeks ' + seeks + '\n' +
-      'state  ' + st + '  skew ' + skew.toFixed(1);
-  }
-
-  function sync(first) {
-    if (!player || !player.getPlayerState || ended) return;
-    if (!t0) { if (first) player.playVideo(); return; }
-
-    var e = elapsed();
-    if (e < 0) {                         // start time not reached yet: wait at the start
-      player.seekTo(0, true);
-      player.pauseVideo();
-      setTimeout(function () { sync(true); }, -e * 1000);
-      return;
-    }
-    var dur = player.getDuration();
-    if (dur && e >= dur) {               // video already finished
-      ended = true;
-      player.seekTo(dur, true);
-      player.pauseVideo();
-      return;
-    }
-    var st = player.getPlayerState();
-    if (st === 3 && !first) return;      // still buffering: check again next time
-
-    var d = player.getCurrentTime() - e; // + ahead, - behind
-    showDebug(e, d, st);
-    if (justSeeked && st === 1) {        // learn how late our last seek landed
-      lag = Math.min(3, Math.max(0, lag - d * 0.8));
-      justSeeked = false;
-    }
-    if (first || Math.abs(d) > TOL) {
-      player.seekTo(e + lag, true);
-      justSeeked = true;
-      seeks++;
-    }
-    if (st !== 1) player.playVideo();
-  }
-
-  function captionsOff() {
-    try { player.unloadModule('captions'); } catch (err) {}
-    try { player.unloadModule('cc'); } catch (err) {}
-  }
-
-  window.onYouTubeIframeAPIReady = function () {
-    player = new YT.Player('p', {
-      width: '100%', height: '100%', videoId: vid,
-      playerVars: {
-        autoplay: 1, controls: 0, rel: 0, playsinline: 1, iv_load_policy: 3,
-        disablekb: 1, fs: 0, cc_load_policy: 0, origin: location.origin
-      },
-      events: {
-        onReady: function () {
-          if (q.get('mute') === '1') player.mute();
-          captionsOff();
-          sync(true);
-          setInterval(sync, 1000);       // keep correcting drift
-        },
-        onStateChange: function (ev) {
-          if (ev.data === YT.PlayerState.ENDED) ended = true;
-          if (ev.data === YT.PlayerState.PLAYING) captionsOff();
-        }
-      }
-    });
-  };
-
-  if (vid) {
-    checkClock().then(function () {
+  // ---------- start ----------
+  checkClock().then(function () {
+    readStop();
+    if (did) {
+      startDrive();
+    } else if (vid) {
       var s = document.createElement('script');
       s.src = 'https://www.youtube.com/iframe_api';
       document.head.appendChild(s);
-    });
-  }
+    }
+  });
 </script>
 </body>
 </html>
