@@ -123,7 +123,7 @@
       },
       pause: function () { v.pause(); },
       rate: function (r) { v.playbackRate = r; },
-      rates: function () { return [0.75, 1, 1.25]; },
+      rates: function () { return [0.5, 0.75, 1, 1.25, 1.5]; },
       playing: function () { return !v.paused && !v.ended && v.readyState > 2; },
       buffering: function () { return !v.paused && v.readyState < 3; },
       stop: function () { v.pause(); v.removeAttribute('src'); v.load(); },
@@ -137,19 +137,34 @@
   // Big differences: jump (aiming ahead by the learned seek delay).
   // Small differences: briefly play a little faster/slower until caught up.
   var lag = 0.3, seeks = 0, justSeeked = false;
-  var SEEK_OVER = 0.5;     // jump if further off than this
-  var NUDGE_OVER = 0.06;   // speed-nudge if further off than this
+  var SEEK_OVER = 0.3;     // jump if further off than this
+  var NUDGE_OVER = 0.04;   // speed-nudge if further off than this
+  var fastUntil = 0;       // check 4x a second until this time (start / after a seek)
+  var ticking = false;
+
+  // keep checking: quickly right after starting or jumping, then once a second
+  function startTicking() {
+    if (ticking) return;
+    ticking = true;
+    (function tick() {
+      sync(false);
+      setTimeout(tick, now() < fastUntil ? 250 : 1000);
+    })();
+  }
   var nudging = false, rateTimer = null;
   var priming = false, startTimer = null;
 
   function nudge(d) {
-    var r = d < 0 ? 1.25 : 0.75;              // behind: speed up, ahead: slow down
+    // behind: speed up, ahead: slow down. Bigger gaps use a bigger step so they close fast.
+    var step = Math.abs(d) > 0.15 ? 0.5 : 0.25;
+    var r = d < 0 ? 1 + step : 1 - step;
+    if (P.rates().indexOf(r) < 0) { step = 0.25; r = d < 0 ? 1.25 : 0.75; }
     if (P.rates().indexOf(r) < 0) return false;
     P.rate(r);
     nudging = true;
     clearTimeout(rateTimer);
     rateTimer = setTimeout(function () { P.rate(1); nudging = false; },
-                           Math.abs(d) / 0.25 * 1000);
+                           Math.abs(d) / step * 1000);
     return true;
   }
 
@@ -176,6 +191,7 @@
       P.rate(1); nudging = false;
       P.seek(e + lag);
       justSeeked = true; seeks++; note = 'seek';
+      fastUntil = now() + 6;               // watch closely while it settles
     } else if (!nudging && Math.abs(d) > NUDGE_OVER) {
       if (nudge(d)) note = d < 0 ? 'faster' : 'slower';
     } else if (nudging) note = 'nudging';
@@ -211,7 +227,7 @@
             if (MUTE) P.mute();
             sync(true);
           }
-          setInterval(sync, 1000);
+          startTicking();
         },
         onStateChange: function (ev) {
           if (ev.data === YT.PlayerState.PLAYING) {
@@ -250,7 +266,7 @@
       if (P) return;
       P = videoAdapter(v);
       sync(true);                                     // waits for t0 if it's still ahead
-      setInterval(sync, 1000);
+      startTicking();
     });
     v.src = sources[0];
     document.body.insertBefore(v, document.getElementById('dbg'));
