@@ -280,11 +280,33 @@
     m.style.display = 'flex';
   }
 
+  // ---------- format check ----------
+  // player.html?test=codecs lists which video formats this viewer's browser can play
+  if (q.get('test') === 'codecs') {
+    var v0 = document.createElement('video');
+    var checks = [
+      ['MP4  H.264 + AAC', 'video/mp4; codecs="avc1.640028, mp4a.40.2"'],
+      ['MP4  H.265/HEVC',  'video/mp4; codecs="hvc1.1.6.L93.B0"'],
+      ['MP4  AV1',         'video/mp4; codecs="av01.0.08M.08"'],
+      ['WebM VP9 + Opus',  'video/webm; codecs="vp9, opus"'],
+      ['WebM VP8 + Vorbis','video/webm; codecs="vp8, vorbis"'],
+      ['WebM AV1',         'video/webm; codecs="av01.0.08M.08"']
+    ];
+    var lines = checks.map(function (c) {
+      var r = v0.canPlayType(c[1]);
+      return (r ? 'YES ' : 'no  ') + c[0];
+    });
+    var m = document.getElementById('msg');
+    m.style.cssText += ';inset:0;white-space:pre;text-align:left;font:bold 5vh monospace;color:#fff';
+    m.textContent = 'This viewer can play:\n\n' + lines.join('\n');
+    m.style.display = 'flex';
+  }
+
   // ---------- test card ----------
   // player.html?test=1 draws the square multiscreen template. Each region shows
   // its name and a circle: on a correctly set-up face the name is upright and
   // the circle is round and centred.
-  if (q.get('test')) {
+  if (q.get('test') === '1') {
     var regions = [
       // name, left, top, right, bottom (%), colour, text rotation
       ['sideL', 0,      0,      50,     21.795, '#ff2020', 90],
