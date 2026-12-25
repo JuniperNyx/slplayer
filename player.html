@@ -336,7 +336,10 @@
 
   // ---------- start ----------
   checkClock().then(function () {
-    readStop();
+    // Opened with a stop time already in the address: this video was stopped.
+    // That happens when a viewer reloads the page as the controller stops it, or
+    // when someone arrives later. Start nothing, so not even a second of it plays.
+    if (/stop=([\d.]+)/.test(location.hash)) { doStop(); return; }
     if (url) {
       startFile([url]);
     } else if (did) {
